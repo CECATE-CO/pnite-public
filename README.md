@@ -1,5 +1,7 @@
 # PNITE — Plataforma Nacional de Inteligência em Transporte Escolar
 
+Versão atual: **v.3.7.1**.
+
 A **PNITE** é uma plataforma analítica desenvolvida para visualização, monitoramento, exploração e interpretação de informações estratégicas sobre o transporte escolar público brasileiro.
 
 A ferramenta consolida dados operacionais do Sistema Eletrônico de Gestão do Transporte Escolar (**SETE**), do **Censo Escolar** (MEC/Inep) e das ações de formação do Centro Colaborador de Apoio ao Transporte Escolar (**CECATE/UFG**).
@@ -36,6 +38,14 @@ A PNITE é uma aplicação web de alta performance projetada para execução dir
      # ou
      python -m http.server 8000
      ```
+
+### Cobertura municipal das capacitações
+
+Na Home de Indicadores da Capacitação, o gráfico apresenta a cobertura do Centro-Oeste (ou da UF selecionada), com apenas uma descrição curta. Em Unidades da Federação, as barras comparam a cobertura por UF, acompanhadas das contagens e da fórmula:
+
+**Municípios únicos com ao menos um participante presente ÷ total de municípios do território × 100.**
+
+O numerador respeita os filtros de cada página, inclui participantes não convidados e conta cada município uma única vez. O denominador usa códigos municipais de 7 dígitos do cadastro territorial disponível na API da capacitação; para UFs fora desse cadastro, usa o cadastro nacional do IBGE já presente na PNITE. Não depende da quantidade de polígonos da malha. Brasília representa o DF como unidade territorial equivalente a município. Sem base territorial completa, o percentual aparece como —.
 
 ### Publicação na Vercel
 
@@ -153,3 +163,9 @@ Os dados brutos do SETE e do Censo Escolar ficam no Supabase, com os indicadores
 ## 🏷️ Versionamento
 
 A plataforma segue um versionamento sequencial $Z \rightarrow Y \rightarrow X$ estrito (`v.X.Y.Z`). Toda evolução é arquivada em `old/PNITE [V.X.Y.Z].html` antes de cada incremento, garantindo rastreabilidade histórica e segurança operacional.
+
+### Recorte territorial das capacitações
+
+O recorte inicial é Centro-Oeste (GO, MT, MS e DF). O filtro lateral de origem municipal oferece Centro-Oeste, Outros (outras UFs) e Todos os atendimentos, nessa ordem. Origens não identificadas permanecem na base e são incluídas em Todos quando há registro disponível. A cobertura regional sempre usa somente municípios do Centro-Oeste; não se soma o território de estados externos ao denominador. Atendimentos externos ficam disponíveis em quadro próprio e nos recortes operacionais. A sede do evento não determina a origem do participante. As avaliações 1 a 5 não possuem origem municipal e permanecem como avaliações completas dos eventos, com o controle territorial desabilitado e a limitação explícita. Nas avaliações 6 a 16, o código municipal identifica a origem; ausência de código/UF reconhecível é mantida como não identificada. Presenças sem registro municipal são informadas nos avisos dos eventos, sem serem imputadas a indicadores municipais.
+
+O cadastro do importador aceita municípios das 27 UFs. UF explícita incompatível não é substituída pela sede do evento; a associação fica não identificada. Esta alteração não reimporta nem modifica os registros já gravados no banco.
