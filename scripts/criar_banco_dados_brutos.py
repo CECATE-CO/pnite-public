@@ -12,8 +12,17 @@ Fluxo:
      só uma UF (``--uf go``, usado na carga piloto).
 
 Regras de carga:
-- ``ano_carga`` = ``ANO_CARGA_SETE`` (2026) para o SETE e ``ANO_CARGA_CENSO`` (2025) para o Censo;
-- idempotente: antes de inserir, apaga as linhas do mesmo ano_carga (e da UF, se filtrada);
+- cada extração do SETE é uma carga: ``--carga AAAA-MM`` (ou ``CARGA_SETE`` no ``.env``) grava
+  ``carga = AAAAMM`` e ``ano_carga = AAAA`` e registra a carga em ``ref.cargas`` (rótulo, data de
+  referência e Censo pareado). Cargas existentes: 2026-05 (maio/2026);
+- o Censo guarda vários anos em ``censo.matricula`` (``ano_carga`` = ano do Censo): ``--tabelas censo
+  --censo-ano AAAA`` carrega o CSV único de ``upload/censo/AAAA/`` (ou ``--censo-arquivo``) e substitui
+  só aquele ano. Aceita a tabela de matrículas (2025) ou a de escolas (``microdados_ed_basica_AAAA.csv``)
+  do INEP: as colunas são casadas pelo nome com as do banco, e só entram as escolas em atividade com
+  matrícula (o recorte da tabela de matrículas). Sem ``--censo-ano``, vale ``ANO_CARGA_CENSO`` (2025);
+- ``--pasta`` indica a pasta dos CSVs do SETE (padrão: ``data/Transporte Escolar``);
+- idempotente: antes de inserir, apaga as linhas da mesma carga (e da UF, se filtrada);
+  as demais cargas não são tocadas;
 - lotes de ``--lote-mb`` MB enviados como JSON (``INSERT ... SELECT FROM json_array_elements``)
   em requisições de até ~1,9 MB (limite do postgres-meta); valores maiores sobem em partes;
   um checkpoint permite retomar com ``--retomar``;
@@ -31,8 +40,10 @@ Uso:
     python scripts/criar_banco_dados_brutos.py --gerar-ddl
     python scripts/supabase_migrar.py
     python scripts/criar_banco_dados_brutos.py --tabelas municipios referencia
-    python scripts/criar_banco_dados_brutos.py --uf go            # piloto
-    python scripts/criar_banco_dados_brutos.py                    # carga completa
+    python scripts/criar_banco_dados_brutos.py --carga 2026-11 --pasta upload/sete/2026-11 --uf go   # piloto
+    python scripts/criar_banco_dados_brutos.py --carga 2026-11 --pasta upload/sete/2026-11           # carga completa
+    python scripts/criar_banco_dados_brutos.py --tabelas censo --censo-ano 2024   # um ano do Censo
+    python scripts/atualizar_indicadores.py                       # recalcula as views (todas as cargas)
 """
 
 import argparse
@@ -55,12 +66,47 @@ PASTA_DADOS = RAIZ / "data" / "Transporte Escolar"
 DICIONARIO = PASTA_DADOS / "dicionario.docx"
 ARQ_CENSO = "Micro_Dados_Censo_Tabela_Matricula_2025_V2.csv"
 ARQ_MUNICIPIOS = "Lista de Municipios IBGE.csv"
+PASTA_CENSO = RAIZ / "upload" / "censo"   # upload/censo/AAAA/<um CSV do INEP>
 PASTA_MIGRACOES = RAIZ / "supabase" / "migrations"
 # Um checkpoint por tabela: permite cargas paralelas (ex.: rotas num processo, o resto em outro)
 PASTA_CHECKPOINT = RAIZ / "scripts" / ".checkpoint_carga"
 
-ANO_SETE = int(os.getenv("ANO_CARGA_SETE", "2026"))
 ANO_CENSO = int(os.getenv("ANO_CARGA_CENSO", "2025"))
+# Só para --gerar-ddl (estrutura inicial da 0003); a coluna carga e os índices por carga vêm das 0022/0024.
+ANO_SETE = int(os.getenv("ANO_CARGA_SETE", "2026"))
+MESES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro",
+         "Novembro", "Dezembro"]
+CARGA_PASTA_PADRAO = 202605   # a pasta padrão (PASTA_DADOS) guarda a extração de maio/2026
+
+
+def ler_carga(texto):
+    """'2026-11' -> (202611, 2026, 11). Aceita também '202611'."""
+    m = re.fullmatch(r"\s*(\d{4})-?(\d{2})\s*", texto or "")
+    if not m or not 1 <= int(m.group(2)) <= 12:
+        sys.exit(f"Carga inválida: {texto!r}. Use AAAA-MM (ex.: 2026-11).")
+    ano, mes = int(m.group(1)), int(m.group(2))
+    return ano * 100 + mes, ano, mes
+
+
+def registrar_carga(carga, ano, mes, rotulo=None):
+    """Registra a carga em ref.cargas (rótulo, data de referência e Censo pareado).
+
+    Uma carga já registrada não é alterada: recarregar uma tabela não pode trocar em silêncio o Censo
+    pareado (ANO_CARGA_CENSO do .env pode ter mudado desde a carga original) nem o rótulo. Só o
+    ``--rotulo`` informado explicitamente atualiza o rótulo de uma carga existente.
+    """
+    padrao = f"{MESES[mes - 1]}/{ano}"
+    descricao = f"SETE extraído em {MESES[mes - 1].lower()} de {ano} × Censo Escolar {ANO_CENSO}"
+    conflito = "DO UPDATE SET rotulo = EXCLUDED.rotulo" if rotulo else "DO NOTHING"
+    executar_sql(
+        "INSERT INTO ref.cargas (carga, ano_carga_sete, ano_carga_censo, rotulo, data_referencia, descricao)"
+        f" VALUES ({carga}, {ano}, {ANO_CENSO}, {sql_literal(rotulo or padrao)}, DATE '{ano}-{mes:02d}-01',"
+        f" {sql_literal(descricao)}) ON CONFLICT (carga) {conflito};")
+    atual = executar_sql(f"SELECT rotulo, ano_carga_censo FROM ref.cargas WHERE carga = {carga};")[0]
+    print(f"  ref.cargas: {carga} = {atual['rotulo']} (Censo {atual['ano_carga_censo']})")
+    if atual["ano_carga_censo"] != ANO_CENSO:
+        print(f"  [aviso] a carga {carga} está pareada com o Censo {atual['ano_carga_censo']}, e o .env traz"
+              f" ANO_CARGA_CENSO={ANO_CENSO}; o pareamento da carga não foi alterado.")
 
 csv.field_size_limit(2**31 - 1)
 
@@ -242,6 +288,52 @@ def config_censo():
         "csv": {"encoding": "latin1", "delimiter": ";"},
         "coluna_uf": "sg_uf",
     }
+
+
+def config_censo_ano(ano, arquivo):
+    """Configuração de carga de um ano do Censo: as colunas são as que existem em censo.matricula (o
+    arquivo do INEP muda de layout entre anos e entre a tabela de matrículas e a de escolas)."""
+    cols = executar_sql("SELECT column_name, data_type FROM information_schema.columns"
+                        " WHERE table_schema = 'censo' AND table_name = 'matricula' AND column_name <> 'ano_carga'"
+                        " ORDER BY ordinal_position;")
+    if not cols:
+        sys.exit("censo.matricula não existe no banco; aplique as migrações (scripts/supabase_migrar.py).")
+    with open(arquivo, encoding="latin1", newline="") as fh:
+        cab = [c.strip().upper() for c in next(csv.reader(fh, delimiter=";"), [])]
+    if not {"SG_UF", "CO_MUNICIPIO", "QT_TRANSP_PUBLICO", "QT_MAT_BAS"} <= set(cab):
+        sys.exit(f"{arquivo.name} não parece um microdado do Censo Escolar (faltam SG_UF, CO_MUNICIPIO,"
+                 " QT_TRANSP_PUBLICO ou QT_MAT_BAS). Nada foi alterado.")
+    tipos = {"bigint": "bigint", "integer": "integer", "smallint": "smallint"}
+    cfg = {
+        "arquivo": arquivo.name,
+        "caminho": arquivo,
+        "descricao": f"Microdados do Censo Escolar {ano}.",
+        "colunas": [(c["column_name"], tipos.get(c["data_type"], "text")) for c in cols],
+        "csv": {"encoding": "latin1", "delimiter": ";"},
+        "coluna_uf": "sg_uf",
+        "ano_censo": ano,
+    }
+    # Tabela de escolas (tem a situação de funcionamento): só escolas em atividade com matrícula,
+    # o mesmo universo da tabela de matrículas de 2025 (as demais não têm os campos de transporte)
+    if "TP_SITUACAO_FUNCIONAMENTO" in cab:
+        i_sit, i_mat = cab.index("TP_SITUACAO_FUNCIONAMENTO"), cab.index("QT_MAT_BAS")
+        cfg["filtro_csv"] = lambda r: r[i_sit].strip() == "1" and r[i_mat].strip() != ""
+    return cfg
+
+
+def arquivo_censo(ano, informado):
+    """CSV do Censo de um ano: --censo-arquivo ou o único CSV de upload/censo/AAAA/."""
+    if informado:
+        arq = informado if informado.is_absolute() else RAIZ / informado
+        if not arq.is_file():
+            sys.exit(f"Arquivo do Censo não encontrado: {arq}. Nada foi alterado.")
+        return arq
+    pasta = PASTA_CENSO / str(ano)
+    csvs = sorted(pasta.glob("*.csv")) if pasta.is_dir() else []
+    if len(csvs) != 1:
+        sys.exit(f"Esperado um único CSV em upload/censo/{ano}/ (encontrados {len(csvs)}); informe"
+                 " --censo-arquivo. Nada foi alterado.")
+    return csvs[0]
 
 
 def ler_dicionario():
@@ -458,8 +550,11 @@ def enviar_linha_grande(tabela, colunas, linha, tamanho_parte=600_000):
                  + f" DELETE FROM pnite_meta.partes_texto WHERE token = '{token}';")
 
 
-def carregar_tabela(schema, nome, cfg, ano, args):
-    caminho = PASTA_DADOS / cfg["arquivo"]
+def carregar_tabela(schema, nome, cfg, ano, args, carga=None):
+    """Carrega um CSV. SETE: grava ano_carga e carga (AAAAMM) e substitui só a mesma carga.
+    Censo: grava ano_carga (ano do Censo) e substitui o mesmo ano."""
+    caminho = cfg.get("caminho") or (args.pasta if schema == "sete" else PASTA_DADOS) / cfg["arquivo"]
+    filtro_csv = cfg.get("filtro_csv")
     opcoes_csv = cfg.get("csv", {"encoding": "utf-8-sig", "delimiter": ","})
     nomes_csv = [c for c, _ in cfg["colunas"]]
     conversores = [conversor(t) for _, t in cfg["colunas"]]
@@ -471,23 +566,49 @@ def carregar_tabela(schema, nome, cfg, ano, args):
     idx_rota = nomes_csv.index("id_rota") if "id_rota" in nomes_csv else None
 
     tabela = f"{schema}.{nome}"
-    colunas = [("ano_carga", "smallint")] + colunas_banco(cfg)
-    col_shape = [("ano_carga", "smallint"), ("codigo_cidade", "integer"), ("uf", "varchar(2)"),
-                 ("id_rota", "integer"), ("shape", "text")]
+    prefixo = [("ano_carga", "smallint")] + ([("carga", "integer")] if carga else [])
+    valores_prefixo = [str(ano)] + ([str(carga)] if carga else [])
+    n_pre = len(prefixo)
+    colunas = prefixo + colunas_banco(cfg)
+    col_shape = prefixo + [("codigo_cidade", "integer"), ("uf", "varchar(2)"), ("id_rota", "integer"), ("shape", "text")]
 
-    chave_ck = f"{tabela}|{ano}|{args.uf or '*'}"
+    chave_ck = f"{tabela}|{carga or ano}|{args.uf or '*'}"
     pular = ler_checkpoint(chave_ck) if args.retomar else 0
 
-    filtro = f"ano_carga = {ano}" + (f" AND lower({coluna_uf}) = {sql_literal(args.uf)}" if args.uf else "")
+    filtro = (f"carga = {carga}" if carga else f"ano_carga = {ano}") \
+        + (f" AND lower({coluna_uf}) = {sql_literal(args.uf)}" if args.uf else "")
+    filtro_shape = filtro.replace(coluna_uf, "uf")
+
+    # Antes de apagar a carga no banco: o arquivo existe e traz as colunas-chave? (um nome de arquivo ou
+    # de pasta errado apagava a tabela inteira da carga e só então falhava)
+    if not caminho.is_file():
+        raise FileNotFoundError(f"{caminho} não encontrado; nada foi apagado no banco.")
+    with open(caminho, encoding=opcoes_csv["encoding"], newline="") as fh:
+        previa = [c.strip().lower() for c in next(csv.reader(fh, delimiter=opcoes_csv["delimiter"]), [])]
+    chaves = {"codigo_cidade", coluna_uf} | {n for n in nomes_csv if n.startswith("id_")}
+    faltam = sorted(c for c in chaves if c in nomes_csv and c not in previa)
+    if faltam:
+        raise RuntimeError(f"{cfg['arquivo']} não tem colunas-chave: {faltam}; nada foi apagado no banco.")
+    if cfg.get("ano_censo") and "nu_ano_censo" in previa:
+        # O ano do arquivo tem de ser o ano informado: senão um ano seria gravado com os dados de outro
+        with open(caminho, encoding=opcoes_csv["encoding"], newline="") as fh:
+            leitor = csv.reader(fh, delimiter=opcoes_csv["delimiter"])
+            next(leitor)
+            ano_arq = next(leitor, [""] * len(previa))[previa.index("nu_ano_censo")].strip()
+        if ano_arq != str(cfg["ano_censo"]):
+            raise RuntimeError(f"{cfg['arquivo']} é do Censo {ano_arq or '?'}, e foi informado o ano"
+                               f" {cfg['ano_censo']}; nada foi apagado no banco.")
+
     if not pular:
         executar_sql(f"DELETE FROM {tabela} WHERE {filtro};"
-                     + (f" DELETE FROM sete.rota_shape WHERE {filtro.replace(coluna_uf, 'uf')};" if separa_shape else ""))
+                     + (f" DELETE FROM sete.rota_shape WHERE {filtro_shape};" if separa_shape else ""))
     else:
         print(f"  retomando {tabela} após {pular:,} linhas já enviadas")
 
     lote, lote_shape, bytes_lote = [], [], 0
     limite = args.lote_mb * 2**20
     lidas = enviadas = 0
+    com_shape = desalinhadas = 0
     invalidos = []
     inicio = time.time()
 
@@ -505,17 +626,40 @@ def carregar_tabela(schema, nome, cfg, ano, args):
 
     with open(caminho, encoding=opcoes_csv["encoding"], newline="") as fh:
         leitor = csv.reader(fh, delimiter=opcoes_csv["delimiter"])
-        cabecalho = next(leitor)
-        if [c.lower() for c in cabecalho] != nomes_csv:
-            raise RuntimeError(f"Cabeçalho de {cfg['arquivo']} difere da estrutura esperada:\n"
-                               f"  CSV:      {cabecalho}\n  esperado: {nomes_csv}")
+        cabecalho = [c.strip().lower() for c in next(leitor)]
+        # Colunas casadas pelo nome: extrações do SETE podem mudar a ordem, omitir ou acrescentar
+        # colunas. Ausente -> NULL; extra -> ignorada (com aviso); sem as chaves, a carga para.
+        posicoes = [cabecalho.index(n) if n in cabecalho else None for n in nomes_csv]
+        ausentes = [n for n, p in zip(nomes_csv, posicoes) if p is None]
+        extras = [c for c in cabecalho if c not in nomes_csv]
+        chaves = {"codigo_cidade", coluna_uf} | {n for n in nomes_csv if n.startswith("id_")}
+        if chaves & set(ausentes):
+            raise RuntimeError(f"{cfg['arquivo']} não tem colunas-chave: {sorted(chaves & set(ausentes))}")
+        if ausentes:
+            print(f"  [aviso] colunas ausentes no CSV (gravadas como NULL): {', '.join(ausentes)}")
+        if extras:
+            print(f"  [aviso] colunas do CSV sem correspondência no banco (ignoradas): {', '.join(extras)}")
+        reordenar = posicoes != list(range(len(nomes_csv)))
+        n_cab = len(cabecalho)
         for registro in leitor:
+            if not registro:                    # linha em branco não é registro
+                continue
+            if filtro_csv and not filtro_csv(registro):   # recorte do Censo (escolas em atividade com matrícula)
+                continue
+            if len(registro) != n_cab:          # linha truncada ou com colunas a mais: avisada no fim
+                desalinhadas += 1
+                if len(registro) < n_cab:
+                    registro = registro + [""] * (n_cab - len(registro))
+            if reordenar:
+                registro = [registro[p] if p is not None and p < len(registro) else "" for p in posicoes]
             if args.uf and registro[idx_uf].strip().lower() != args.uf:
                 continue
             lidas += 1
+            if separa_shape and tem_shape(registro[idx_shape]):
+                com_shape += 1                  # conta também as linhas puladas no --retomar (conferência final)
             if lidas <= pular:
                 continue
-            valores = [str(ano)]
+            valores = list(valores_prefixo)
             for i, (nome_col, conv, v) in enumerate(zip(nomes_csv, conversores, registro)):
                 if i == idx_shape:
                     continue
@@ -533,8 +677,8 @@ def carregar_tabela(schema, nome, cfg, ano, args):
                 possui = tem_shape(shape)
                 valores.append("true" if possui else "false")
                 if possui:
-                    lote_shape.append([str(ano), valores[1 + idx_cidade], valores[1 + idx_uf],
-                                       valores[1 + idx_rota], shape.replace("\x00", "")])
+                    lote_shape.append(list(valores_prefixo) + [valores[n_pre + idx_cidade], valores[n_pre + idx_uf],
+                                       valores[n_pre + idx_rota], shape.replace("\x00", "")])
                     bytes_lote += int(len(shape) * 1.3)  # aspas do GeoJSON são escapadas no corpo HTTP
             lote.append(valores)
             # estimativa do corpo: valores + aspas/vírgulas/escape (o limite real é conferido no envio)
@@ -546,18 +690,29 @@ def carregar_tabela(schema, nome, cfg, ano, args):
     total = pular + enviadas
     executar_sql(f"ANALYZE {tabela};"
                  + (" ANALYZE sete.rota_shape;" if separa_shape else "")
-                 + f" INSERT INTO pnite_meta.cargas_log (tabela, ano_carga, filtro_uf, linhas, invalidos)"
-                   f" VALUES ({sql_literal(tabela)}, {ano}, {sql_literal(args.uf) if args.uf else 'NULL'},"
+                 + f" INSERT INTO pnite_meta.cargas_log (tabela, ano_carga, carga, filtro_uf, linhas, invalidos)"
+                   f" VALUES ({sql_literal(tabela)}, {ano}, {carga or 'NULL'}, {sql_literal(args.uf) if args.uf else 'NULL'},"
                    f" {total}, {len(invalidos)});")
     no_banco = executar_sql(f"SELECT count(*) AS n FROM {tabela} WHERE {filtro};")[0]["n"]
-    status = "OK" if no_banco == lidas else f"DIVERGENTE (CSV {lidas:,})"
+    confere = no_banco == lidas
+    status = "OK" if confere else f"DIVERGENTE (CSV {lidas:,})"
     print(f"  {tabela}: {no_banco:,} linhas no banco em {time.time() - inicio:.0f}s — {status}")
+    if separa_shape:
+        # Os traçados vão em outra tabela e em outra requisição: um lote repetido (rede, --retomar) só
+        # aparece aqui, e sairia duplicado em public.rotas_tracado
+        shapes = executar_sql(f"SELECT count(*) AS n FROM sete.rota_shape WHERE {filtro_shape};")[0]["n"]
+        if shapes != com_shape:
+            confere = False
+            print(f"  sete.rota_shape: {shapes:,} traçados no banco — DIVERGENTE (CSV {com_shape:,})")
+    if desalinhadas:
+        print(f"  [aviso] {desalinhadas:,} linhas com número de colunas diferente do cabeçalho"
+              " (campos que faltam foram gravados como NULL)")
     for linha, coluna, valor in invalidos[:20]:
         print(f"    [NULL] linha {linha}, {coluna} = {valor!r} (valor inválido para o tipo)")
     if len(invalidos) > 20:
         print(f"    ... e mais {len(invalidos) - 20} valores inválidos convertidos em NULL")
     limpar_checkpoint(chave_ck)
-    return no_banco == lidas
+    return confere
 
 
 def carregar_municipios():
@@ -574,26 +729,60 @@ def carregar_municipios():
                            r[6].strip() or None, r[7].strip() or None, r[8].strip() or None])
     colunas = [("codigo_ibge", "integer"), ("nome", "text"), ("uf", "text"), ("codigo_rgi", "integer"),
                ("nome_rgi", "text"), ("codigo_rgim", "integer"), ("nome_rgim", "text")]
+    # A lista do IBGE tem 5.571 municípios: um arquivo em outro formato (separador, colunas) não pode
+    # esvaziar ref.municipios, de que dependem as views da tabela Dados SETE e dos complementos
+    if len(linhas) < 5500:
+        sys.exit(f"Lista de municípios com só {len(linhas):,} linhas válidas em {ARQ_MUNICIPIOS} (esperadas ~5.571,"
+                 " separadas por ';'). Nada foi alterado em ref.municipios.")
     executar_sql("DELETE FROM ref.municipios;\n" + sql_insert("ref.municipios", colunas, linhas))
     print(f"  ref.municipios: {len(linhas):,} municípios")
 
 
-def carregar_referencia(ano):
-    """RAW_DATA de referência (legado do HTML + planilhas consolidado *.xlsx) e detalhes_scripts."""
+def carregar_referencia(carga, ano, pasta, forcar=False):
+    """RAW_DATA de referência (legado do HTML + planilhas consolidado *.xlsx) e detalhes_scripts da carga.
+    Só a carga de maio/2026 tem planilhas consolidadas; nas demais o banco calcula os equivalentes.
+
+    A regravação é recusada (sem ``--forcar-referencia``) quando pioraria o que está no banco:
+    - a carga não tem referência gravada: os níveis UF, região e Brasil usam a referência calculada
+      (migração 0023), e uma linha de planilha incompleta a substituiria por campos vazios;
+    - a nova referência perderia campos que hoje existem (ex.: os valores legados do Censo e da frota,
+      cuja fonte — o HTML antigo com ``_FALLBACK_RAW_DATA`` — não está mais no repositório).
+    """
     import extrair_dados_excel as ext  # scripts/ já está no sys.path; caminhos resolvidos pela raiz
 
-    tabelas = ext.carregar_planilhas(str(PASTA_DADOS))
+    atuais = [] if forcar else executar_sql(f"SELECT chave, dados FROM ref.raw_referencia WHERE carga = {carga};")
+    if not forcar and not atuais:
+        sys.exit(f"A carga {carga} não tem referência gravada: UF, região e Brasil usam a referência calculada"
+                 " pelo banco. Gravar a planilha consolidada substituiria esse cálculo pelos campos da planilha"
+                 " (que não traz Censo, IMFP, IMFT, MIFCE nem regiões). Nada foi alterado."
+                 " Se for mesmo a intenção, repita com --forcar-referencia.")
+    tabelas = ext.carregar_planilhas(str(pasta))
+    if not tabelas:
+        sys.exit(f"Nenhuma planilha consolidada lida em {pasta}. Nada foi alterado na referência.")
     detalhes = ext.extrair_metricas_por_uf(tabelas)
     raw = ext.montar_raw_referencia(detalhes)
-    linhas_raw = [[str(ano), chave, json.dumps(dados, ensure_ascii=False)] for chave, dados in raw.items()]
-    linhas_det = [[str(ano), chave, script, json.dumps(dados, ensure_ascii=False)]
+    if not forcar:
+        perdas = {}
+        for linha in atuais:
+            novo = raw.get(linha["chave"]) or {}
+            sumiram = sorted(k for k, v in (linha["dados"] or {}).items() if v is not None and novo.get(k) is None)
+            if sumiram:
+                perdas[linha["chave"]] = sumiram
+        if perdas:
+            exemplo = next(iter(perdas))
+            sys.exit(f"A nova referência da carga {carga} apagaria campos que hoje existem no banco em"
+                     f" {len(perdas)} escopo(s) (ex.: {exemplo}: {', '.join(perdas[exemplo][:8])}). Nada foi alterado."
+                     " Se for mesmo a intenção, repita com --forcar-referencia.")
+    linhas_raw = [[str(ano), str(carga), chave, json.dumps(dados, ensure_ascii=False)] for chave, dados in raw.items()]
+    linhas_det = [[str(ano), str(carga), chave, script, json.dumps(dados, ensure_ascii=False)]
                   for chave, scripts in detalhes.items() for script, dados in scripts.items()]
+    pre = [("ano_carga", "smallint"), ("carga", "integer")]
     executar_sql(
-        f"DELETE FROM ref.raw_referencia WHERE ano_carga = {ano};"
-        f" DELETE FROM ref.detalhes_scripts WHERE ano_carga = {ano};\n"
-        + sql_insert("ref.raw_referencia", [("ano_carga", "smallint"), ("chave", "text"), ("dados", "jsonb")], linhas_raw)
-        + "\n" + sql_insert("ref.detalhes_scripts", [("ano_carga", "smallint"), ("chave", "text"),
-                                                      ("script", "text"), ("dados", "jsonb")], linhas_det))
+        f"DELETE FROM ref.raw_referencia WHERE carga = {carga};"
+        f" DELETE FROM ref.detalhes_scripts WHERE carga = {carga};\n"
+        + sql_insert("ref.raw_referencia", pre + [("chave", "text"), ("dados", "jsonb")], linhas_raw)
+        + "\n" + sql_insert("ref.detalhes_scripts", pre + [("chave", "text"), ("script", "text"), ("dados", "jsonb")],
+                            linhas_det))
     print(f"  ref.raw_referencia: {len(linhas_raw)} escopos | ref.detalhes_scripts: {len(linhas_det)} registros")
 
 
@@ -601,7 +790,21 @@ def main():
     entidades = ["municipios", "referencia", *TABELAS, "censo"]
     p = argparse.ArgumentParser(description="Estrutura e carga dos dados brutos da PNITE no Supabase (via API).")
     p.add_argument("--gerar-ddl", action="store_true", help="gera as migrações 0003/0004 e sai")
-    p.add_argument("--tabelas", nargs="*", choices=entidades, help="o que carregar (padrão: SETE + Censo)")
+    p.add_argument("--tabelas", nargs="*", choices=entidades,
+                   help="o que carregar (padrão: as tabelas do SETE; o Censo só quando pedido)")
+    p.add_argument("--carga", default=os.getenv("CARGA_SETE"),
+                   help="carga do SETE, AAAA-MM da extração (ex.: 2026-11); padrão: CARGA_SETE do .env")
+    p.add_argument("--rotulo", help="rótulo da carga na interface (padrão: Mês/AAAA, ex.: Novembro/2026)")
+    p.add_argument("--pasta", type=Path,
+                   help="pasta com os CSVs do SETE (script_01 a script_17). Obrigatória fora da carga 2026-05,"
+                        " cuja pasta padrão é data/Transporte Escolar")
+    p.add_argument("--forcar-referencia", action="store_true",
+                   help="com --tabelas referencia: regrava a referência mesmo que isso apague campos existentes"
+                        " ou substitua a referência calculada de uma carga sem planilha")
+    p.add_argument("--censo-ano", type=int,
+                   help="com --tabelas censo: ano do Censo Escolar (ex.: 2024); padrão: ANO_CARGA_CENSO do .env")
+    p.add_argument("--censo-arquivo", type=Path,
+                   help="com --tabelas censo: CSV do INEP (padrão: o único CSV de upload/censo/AAAA/)")
     p.add_argument("--uf", help="carrega apenas uma UF (sigla, ex.: go) — carga piloto")
     p.add_argument("--lote-mb", type=float, default=1.5,
                    help="tamanho aproximado de cada lote (MB); requisições acima do limite do servidor são divididas")
@@ -614,21 +817,47 @@ def main():
         gerar_ddl()
         return
 
-    alvo = args.tabelas or [*TABELAS, "censo"]
+    alvo = args.tabelas or [*TABELAS]
+    carga = ano_sete = None
+    if any(n in TABELAS or n == "referencia" for n in alvo):
+        if not args.carga:
+            sys.exit("Informe a carga do SETE: --carga AAAA-MM (ex.: --carga 2026-11). "
+                     "A carga de maio de 2026 é 2026-05; carregar a mesma carga substitui os dados dela.")
+        carga, ano_sete, mes = ler_carga(args.carga)
+        # A pasta padrão (data/Transporte Escolar) guarda a extração de maio/2026: usá-la por omissão em
+        # outra carga gravaria os dados de maio sob o rótulo da outra, com a conferência "OK"
+        if args.pasta is None and carga != CARGA_PASTA_PADRAO:
+            sys.exit(f"Informe a pasta da extração: --pasta upload/sete/{ano_sete}-{mes:02d} (a pasta padrão,"
+                     f" {PASTA_DADOS.relative_to(RAIZ)}, é a da carga 2026-05). Nada foi alterado.")
+    if args.pasta is None:
+        args.pasta = PASTA_DADOS
+    if not args.pasta.is_absolute():
+        args.pasta = RAIZ / args.pasta
+    if carga and not args.pasta.is_dir():
+        sys.exit(f"Pasta não encontrada: {args.pasta}. Nada foi alterado.")
+    if carga:
+        registrar_carga(carga, ano_sete, mes, args.rotulo)
     falhas = []
     for nome in alvo:
         print(f"[{nome}]", flush=True)
         if nome == "municipios":
             carregar_municipios()
         elif nome == "referencia":
-            carregar_referencia(ANO_SETE)
+            carregar_referencia(carga, ano_sete, args.pasta, args.forcar_referencia)
         elif nome == "censo":
-            if not carregar_tabela("censo", "matricula", config_censo(), ANO_CENSO, args):
+            ano_c = args.censo_ano or ANO_CENSO
+            if args.censo_ano or args.censo_arquivo:
+                cfg_c = config_censo_ano(ano_c, arquivo_censo(ano_c, args.censo_arquivo))
+            else:
+                cfg_c = config_censo()      # Censo pareado padrão (data/Transporte Escolar, 2025)
+            if not carregar_tabela("censo", "matricula", cfg_c, ano_c, args):
                 falhas.append(nome)
-        elif not carregar_tabela("sete", nome, TABELAS[nome], ANO_SETE, args):
+        elif not carregar_tabela("sete", nome, TABELAS[nome], ano_sete, args, carga):
             falhas.append(nome)
     if falhas:
         sys.exit("Contagem divergente em: " + ", ".join(falhas))
+    if carga:
+        print("Carga concluída. Recalcule as views: python scripts/atualizar_indicadores.py")
 
 
 if __name__ == "__main__":

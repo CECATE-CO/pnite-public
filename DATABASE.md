@@ -3,6 +3,10 @@
 Estrutura do banco que alimenta a **PNITE**: o que existe em cada schema, como os dados fluem dos arquivos brutos até a interface, quais regras de cálculo ficam no banco e como atualizar.
 
 > Retrato de 23/10/2026 (migração `0014`), carga do SETE `ano_carga = 2026` e Censo Escolar 2025. Banco com cerca de 2,2 GB.
+> Indicadores e views da cascata atualizados até a migração `0024` (19/11/2026): PAIH, PAFI, TVA e MQT calculados; PARI com a regra do PAIH; **várias cargas do SETE** (a carga existente é `202605` = Maio/2026).
+>
+> **Cargas do SETE (desde a 0022).** Cada extração do SETE é uma carga identificada por `carga` (AAAAMM da data de referência: `202605` = maio de 2026, `202611` = novembro de 2026), registrada em `ref.cargas` com rótulo, data e Censo pareado. Todas as tabelas do SETE, as views de análise e as views da API têm a coluna `carga`, e as junções usam `(carga, codigo_cidade, id)`. `ano_carga` continua sendo o **ano** de referência (base da idade da frota) e é o mesmo nas cargas de um mesmo ano. A interface lista as cargas em `public.cargas_sete`, filtra tudo por `carga=eq.<carga>` e compara duas cargas na página **Comparativo entre Cargas**.
+> **Censo Escolar por ano (desde a 0028).** `censo.matricula` guarda vários anos do Censo (`ano_carga` = ano do Censo: 2023, 2024 e 2025). As cargas do SETE usam só o Censo pareado em `ref.cargas` (2025); a série anual, independente do SETE, está em `public.indicadores_censo_anual` (ATE, MEDATE, PATM, PATE e contadores por ano, nível e chave) e aparece na aba **Evolução dos Indicadores**, base "Anos do Censo Escolar".
 > A fonte da verdade da estrutura são as migrações em [`supabase/migrations/`](supabase/migrations/); este documento as resume.
 > **As colunas de cada tabela e view estão na [seção 10 — Dicionário de dados](#10-dicionário-de-dados--uma-seção-por-tabela)**, uma subseção por tabela.
 
@@ -69,7 +73,7 @@ flowchart LR
 
 Todas as tabelas brutas têm `ano_carga` (ano de referência da carga), `codigo_cidade` (código IBGE de 7 dígitos) e `uf`. Os comentários de coluna no banco trazem as descrições do dicionário do SETE. As colunas de cada tabela estão na seção 10.
 
-### 3.1. `sete` — SETE (`ano_carga = 2026`)
+### 3.1. `sete` — SETE (carga `202605` = Maio/2026)
 
 | Tabela | Linhas | Conteúdo |
 |---|---:|---|
@@ -89,11 +93,11 @@ Todas as tabelas brutas têm `ano_carga` (ano de referência da carga), `codigo_
 | `fornecedores` | 4.876 | Fornecedores de manutenção, combustível e seguro |
 | `normas` | 339 | Normas e atos municipais |
 
-### 3.2. `censo` — Censo Escolar 2025
+### 3.2. `censo` — Censo Escolar (2023, 2024 e 2025)
 
 | Tabela | Linhas | Conteúdo |
 |---|---:|---|
-| `matricula` | 178.766 | Uma linha por escola, 264 colunas. As usadas nos indicadores são `qt_transp_publico`, `qt_transp_resp_mun` e `qt_transp_resp_est` |
+| `matricula` | 536.528 | Uma linha por escola em atividade com matrícula e por ano do Censo (`ano_carga`): 2023 = 178.476, 2024 = 179.286, 2025 = 178.766. 264 colunas (as de 2025; nos anos carregados da tabela de escolas do INEP, as colunas de matrícula detalhada que o arquivo não traz ficam NULL). As usadas nos indicadores são `qt_mat_bas`, `qt_transp_publico`, `qt_transp_resp_mun` e `qt_transp_resp_est` |
 
 ### 3.3. `ref` — referências
 
@@ -101,8 +105,8 @@ Todas as tabelas brutas têm `ano_carga` (ano de referência da carga), `codigo_
 |---|---:|---|
 | `uf` | 27 | Sigla (minúscula), nome, código IBGE, região |
 | `municipios` | 5.571 | Municípios IBGE com regiões geográficas intermediária e imediata. Só códigos de 7 dígitos |
-| `cargas` | 1 | Pareamento entre cargas: SETE 2026 ↔ Censo 2025 |
-| `raw_referencia` | 33 | Valores de referência por escopo (legado + planilhas consolidadas), sobrepostos pelos contadores calculados |
+| `cargas` | 1 | Uma linha por carga do SETE (`carga` AAAAMM, `rotulo`, `data_referencia`, `ano_carga_sete`) e o Censo pareado (`ano_carga_censo`). Hoje: `202605` Maio/2026 ↔ Censo 2025 |
+| `raw_referencia` | 33 | Valores de referência por carga e escopo (legado + planilhas consolidadas; só a carga `202605`), sobrepostos pelos contadores calculados. Cargas sem planilha usam `analise.referencia_calculada` |
 | `detalhes_scripts` | 377 | Detalhes por UF/escopo vindos das planilhas consolidadas (exibidos no painel estadual) |
 
 ### 3.4. `capacitacao` — Capacitações (migração `0012`)
@@ -169,25 +173,30 @@ As views de alunos, rotas, veículos, motoristas e monitores aceitam **apenas c�
 |---|---:|---|
 | `mv_base_municipio` | 5.571 | Contagens e somas **aditivas** por município (SETE + Censo pareado). Somar municípios reproduz UF, região e Brasil |
 | `mv_tempo_rotas` | 2.908 | Mediana e média do tempo das rotas por escopo (não aditivas) |
+| `mv_medianas_nivel` | 33 | Medianas de referência por carga em UF, região e Brasil (MIFCE e MEDATE), usadas nas cargas sem planilha consolidada |
+| `mv_rotas_estatisticas` | 2.918 | MQT: mediana, P5, P95, mínimo e máximo do km e P5, P95, mínimo e máximo do tempo das rotas por escopo (não aditivas) |
 | `mv_complemento_municipio` | 5.571 | Indicadores municipais do Censo (ATE, MEDATE, PATM, PATE) e da frota (PVPCE, IMFP, IMFT, MIFCE) |
-| `mv_sete_municipio` | 3.990 | Tabela "Dados SETE" por município (45 colunas) |
+| `mv_sete_municipio` | 3.990 | Tabela "Dados SETE" por carga e município |
 
 ---
 
 ## 5. API pública (`public`)
 
-Todas as views exigem o cabeçalho `apikey: {SUPABASE_PUBLISHABLE_KEY}` e são filtradas por `ano_carga`, exceto `capacitacao_dados`. A API devolve no máximo **1.000 linhas por requisição**; para mais, pagine com `limit`/`offset`.
+Todas as views exigem o cabeçalho `apikey: {SUPABASE_PUBLISHABLE_KEY}` e são filtradas por `carga` (a interface usa a carga escolhida no seletor **Base SETE**), exceto `capacitacao_dados` e `cargas_sete`. Os números de linhas abaixo são por carga. A API devolve no máximo **1.000 linhas por requisição**; para mais, pagine com `limit`/`offset`.
 
 | View | Linhas | Uso na interface | Exemplo |
 |---|---:|---|---|
-| `indicadores_nacional` | 1 | Painel, escopo Brasil | `?ano_carga=eq.2026` |
-| `indicadores_regiao` | 5 | Painel, escopo região | `?ano_carga=eq.2026&regiao=eq.centro-oeste` |
-| `indicadores_estado` | 27 | Painel, escopo UF (inclui `detalhes`) | `?ano_carga=eq.2026&uf=eq.go` |
-| `indicadores_municipio` | 5.571 | Painel, escopo município | `?ano_carga=eq.2026&codigo_cidade=eq.5208707` |
-| `indicadores` | — | União dos quatro níveis (`nivel`, `chave`) | `?ano_carga=eq.2026&nivel=eq.estado&chave=eq.go` |
-| `indicadores_municipio_complemento` | 5.571 | Complementa o município: `censo` e `frota` | `?ano_carga=eq.2026&codigo_cidade=eq.5208707` |
-| `sete_municipios` | 1 | Tabela "Dados SETE", mapa municipal, comparações: `{cols, municipios, ufs}` | `?ano_carga=eq.2026&select=dados` |
-| `rotas_tracado` | 31.626 | Traçado das rotas no mapa do município (GeoJSON EPSG:4326, simplificado ~10 m) | `?ano_carga=eq.2026&codigo_cidade=eq.5212501` |
+| `indicadores_nacional` | 1 | Painel, escopo Brasil | `?carga=eq.202605` |
+| `indicadores_regiao` | 5 | Painel, escopo região | `?carga=eq.202605&regiao=eq.centro-oeste` |
+| `indicadores_estado` | 27 | Painel, escopo UF (inclui `detalhes`) | `?carga=eq.202605&uf=eq.go` |
+| `indicadores_municipio` | 5.571 | Painel, escopo município | `?carga=eq.202605&codigo_cidade=eq.5208707` |
+| `indicadores` | — | União dos quatro níveis (`nivel`, `chave`) | `?carga=eq.202605&nivel=eq.estado&chave=eq.go` |
+| `indicadores_municipio_complemento` | 5.571 | Complementa o município: `censo` e `frota` | `?carga=eq.202605&codigo_cidade=eq.5208707` |
+| `sete_municipios` | 1 | Tabela "Dados SETE", mapa municipal, comparações: `{cols, municipios, ufs}` | `?carga=eq.202605&select=dados` |
+| `rotas_tracado` | 31.626 | Traçado das rotas no mapa do município (GeoJSON EPSG:4326, simplificado ~10 m) | `?carga=eq.202605&codigo_cidade=eq.5212501` |
+| `indicadores_censo_anual` | — | Série anual do Censo Escolar, independente do SETE: `ano_censo`, `nivel`, `chave`, `ind` (ATE, MEDATE, PATM, PATE) e `raw` (escolas, matriculas_basica, transp, esc_at, mun, est). Sem filtro de carga | `?nivel=eq.estado&chave=eq.go&order=ano_censo` |
+| `censo_anual_municipios` | 1 por ano | Censo por ano e município numa linha: `dados = {código IBGE: [ATE, MEDATE, PATM, PATE, transp, esc_at, mun, est]}`. Usada quando o usuário escolhe um ano do Censo diferente do pareado (mapa e tabela municipal) | `?ano_censo=eq.2024&select=dados` |
+| `cargas_sete` | 1 | Cargas com dados: `carga`, `rotulo`, `data_referencia`, `ano_carga`, `ano_censo`, `atual` (a mais recente) | `?order=carga` |
 | `capacitacao_dados` | 1 | Frente de Capacitação: `{tabela: {colunas, linhas}}` | `?select=dados` |
 
 Funções RPC de acesso (`POST /rest/v1/rpc/<nome>`, com `Authorization: Bearer <token do usuário>`; só `authenticated`):
@@ -213,6 +222,7 @@ Nas views `indicadores_*`, cada linha traz:
 flowchart LR
     B["analise.mv_base_municipio"] --> M["indicadores_municipio"]
     T["analise.mv_tempo_rotas"] --> M & E & R & N
+    RE["analise.mv_rotas_estatisticas"] --> M & E & R & N
     M --> E["indicadores_estado"] --> R["indicadores_regiao"] --> N["indicadores_nacional"]
     RR["ref.raw_referencia<br/>ref.detalhes_scripts"] --> E & R & N
     M --> S["analise.mv_sete_municipio"] --> SM["sete_municipios"]
@@ -235,7 +245,13 @@ Cada nível soma o anterior. Os percentuais são sempre recalculados a partir do
 | PATM / PATE | Censo: rede municipal (ou estadual) ÷ (municipal + estadual) |
 | IMFP / IMFT / MIFCE | Idade = ano de carga − ano de fabricação (1930 até o ano de carga); IMFP/IMFT são médias, MIFCE é mediana |
 | PVPCE | Veículos do Caminho da Escola (`modelo ≠ 0`) ÷ frota |
-| TETI | Alunos em rotas com veículo adequado (ônibus, micro-ônibus, van) ÷ transportados |
+| TETI | Alunos em rotas com veículo adequado (ônibus, micro-ônibus, van) ÷ transportados (só na tabela Dados SETE; no painel segue em construção) |
+| Km médio (MQT) | Km total ÷ rotas com km válido (0 < km ≤ 2.000), desde a 0020; antes dividia por todas as rotas. Nacional: 53,1 km/rota |
+| PARI | Alunos transportados com impedância marcada na rota **ou** no próprio cadastro ÷ alunos transportados (`al_transp_sete`), desde a 0021 (mesma regra do PAIH). Nacional: 18,27%; antes, impedância no cadastro ÷ alunos cadastrados (2,88%) |
+| PAIH | Alunos transportados em rotas aquaviárias (tipo 2) com impedância marcada na rota **ou** no cadastro do aluno ÷ alunos transportados em rotas aquaviárias |
+| PAFI | Veículos com até 15 anos (ano de carga − ano de fabricação) ÷ veículos com ano de fabricação válido (1930 até o ano de carga). Limite provisório em `analise.vida_util_frota_anos()` |
+| TVA | Média do tempo das rotas aquaviárias (tipo 2) com tempo válido (1 a 360 min) |
+| MQT | Valor principal: km médio por rota. No `raw`: mediana, P5, P95, mínimo e máximo do km; P5, P95, mínimo e máximo do tempo (média e mediana do tempo em `tempo_medio`/`tempo_mediano`) |
 | Municípios | Código IBGE de 7 dígitos |
 | Censo × SETE | Pareados por `ref.cargas` (Censo 2025 ↔ SETE 2026) |
 | Arredondamento | `analise.pct` (2 casas) no painel; `analise.round_par`/`pct_par` (empate para o par) no complemento e na tabela SETE |
@@ -258,13 +274,14 @@ Cada nível soma o anterior. Os percentuais são sempre recalculados a partir do
 
 ### Ordem de atualização
 
-`pnite_meta.atualizar_indicadores()` atualiza as views materializadas nesta ordem (≈ 20 s), usando `CONCURRENTLY` quando há índice único:
+`pnite_meta.atualizar_indicadores()` atualiza as views materializadas de todas as cargas nesta ordem (≈ 35 s com uma carga, acima do limite de ~30 s do gateway: `scripts/atualizar_indicadores.py` aguarda o término no banco), usando `CONCURRENTLY` quando há índice único:
 
-1. `analise.mv_base_municipio`, `analise.mv_tempo_rotas`
+1. `analise.mv_base_municipio`, `analise.mv_tempo_rotas`, `analise.mv_rotas_estatisticas`, `analise.mv_medianas_nivel`
 2. `public.indicadores_municipio` → `indicadores_estado` → `indicadores_regiao` → `indicadores_nacional`
 3. `public.rotas_tracado`
 4. `analise.mv_complemento_municipio`, `analise.mv_sete_municipio`
 5. `public.indicadores_municipio_complemento`, `public.sete_municipios`
+6. `public.cargas_sete`
 
 `public.capacitacao_dados` é atualizada pelo próprio `extrair_capacitacao.py`.
 
@@ -272,21 +289,38 @@ Cada nível soma o anterior. Os percentuais são sempre recalculados a partir do
 
 ```bash
 python scripts/supabase_migrar.py                                     # aplica migrações pendentes
-python scripts/criar_banco_dados_brutos.py --tabelas municipios referencia
-python scripts/criar_banco_dados_brutos.py                            # SETE + Censo (--retomar se interromper)
-python -c "import sys; sys.path.insert(0,'scripts'); from supabase_api import executar_sql; executar_sql('SELECT pnite_meta.atualizar_indicadores();')"
+python scripts/criar_banco_dados_brutos.py --tabelas municipios      # lista de municípios do IBGE
+python scripts/criar_banco_dados_brutos.py --carga 2026-11 --pasta upload/sete/2026-11   # uma carga do SETE (--retomar se interromper)
+python scripts/criar_banco_dados_brutos.py --tabelas censo --censo-ano 2024   # um ano do Censo (CSV em upload/censo/2024/)
+python scripts/atualizar_indicadores.py                               # recalcula as views de todas as cargas
 python scripts/extrair_capacitacao.py                                 # capacitações
 python scripts/importar_planilha.py --simular                         # planilhas da pasta upload/
-python scripts/validar_paridade.py
+python scripts/validar_paridade.py                                    # carga 202605 × pacote compilado (--carga para outra)
 ```
+
+Proteções do carregador do SETE (v.3.4.5): `--pasta` obrigatória fora da carga `2026-05`; arquivo e colunas-chave conferidos antes de apagar a carga; `--tabelas referencia` recusa regravar a referência quando isso apagaria campos existentes ou substituiria a referência calculada de uma carga sem planilha (`--forcar-referencia` para insistir); a recarga não altera o Censo pareado nem o rótulo de uma carga já registrada; a contagem final inclui os traçados (`sete.rota_shape`).
 
 > Se o Python acusar `CERTIFICATE_VERIFY_FAILED` numa máquina com antivírus que inspeciona HTTPS (ex.: Avast), adicione o domínio do Supabase às exceções do antivírus.
 
-### Nova carga (outro ano)
+### Nova carga do SETE (ex.: novembro de 2026)
 
-1. Ajustar `ANO_CARGA_SETE` / `ANO_CARGA_CENSO` no `.env` e incluir o pareamento em `ref.cargas`.
-2. Carregar os dados brutos. A carga é idempotente por `ano_carga`: apaga e reinsere o mesmo ano.
-3. Rodar `pnite_meta.atualizar_indicadores()`. As views públicas passam a ter linhas para os dois anos, e a interface filtra pelo `anoCarga` da configuração.
+1. Colocar os 14 CSVs da extração (`script_01_alunos_consolidado.csv` … `script_17_rota_dirigida_por_motorista_consolidado.csv`) numa pasta fora do Git, por exemplo `upload/sete/2026-11/`. O carregador casa as colunas pelo nome do cabeçalho: coluna do banco ausente no CSV é gravada como NULL e coluna do CSV sem correspondência no banco é ignorada (ambas com aviso); a falta de `codigo_cidade`, da UF ou de um `id_*` interrompe a carga. Na carga de novembro/2026, o `script_02` veio sem 9 colunas de contato e cadastro e o `script_11` trouxe 6 colunas de auditoria a mais. O primeiro `script_01_alunos_consolidado.csv` de novembro veio incompleto (716.990 alunos, só 18% dos alunos das rotas com cadastro); foi substituído pelo bruto `script_01_alunos.csv` (4.430.187 alunos) acrescido de `nome_cidade`, `uf` e `estado` a partir de `ref.municipios`, como faz o notebook de consolidação, e recarregado com `--tabelas alunos`. Conferência recomendada a cada carga: quase todos os `id_aluno` de `sete.rota_atende_aluno` devem existir em `sete.alunos` da mesma carga.
+2. Publicar antes a interface v.3.3.7 ou posterior: versões anteriores filtram só pelo ano e misturariam as duas cargas.
+3. Opcional: piloto de uma UF, `python scripts/criar_banco_dados_brutos.py --carga 2026-11 --pasta upload/sete/2026-11 --uf go`.
+4. Carga completa: `python scripts/criar_banco_dados_brutos.py --carga 2026-11 --pasta upload/sete/2026-11`. O script registra a carga em `ref.cargas` (rótulo `Novembro/2026`, Censo pareado `ANO_CARGA_CENSO`) e substitui só as linhas da mesma carga; as demais cargas não são tocadas. Ocupa cerca de 1,9 GB a mais no banco.
+5. `python scripts/atualizar_indicadores.py`. A nova carga aparece em `public.cargas_sete`, vira a padrão da interface (a mais recente) e entra no seletor **Base SETE** e no **Comparativo entre Cargas**.
+6. Nos níveis UF, região e Brasil, a nova carga não tem planilha consolidada (não carregar `--tabelas referencia` com as planilhas "Consolidação NN" da extração: elas não trazem IMFP, IMFT, MIFCE, MEDATE, os dados do Censo nem as regiões, e a linha incompleta anularia a referência calculada daquele escopo): PVPCE, IMFP, IMFT, MIFCE, MEDATE, PATM e PATE vêm de `analise.referencia_calculada` (iguais aos legados na carga de maio). O ATE de UF usa as escolas atendidas pelo SETE (`esc_at_sete`), e o legado de maio usa outra contagem (27.751 × 29.525 no Brasil): a diferença aparece no comparativo.
+
+### Novo ano do Censo Escolar (ex.: 2026)
+
+1. Colocar o CSV do INEP (tabela de escolas `microdados_ed_basica_AAAA.csv` ou de matrículas) em `upload/censo/AAAA/`, fora do Git.
+2. `python scripts/criar_banco_dados_brutos.py --tabelas censo --censo-ano AAAA` (ou `--censo-arquivo caminho.csv`). O carregador lê as colunas de `censo.matricula` no banco e casa as do CSV pelo nome (ausentes = NULL, extras ignoradas), mantém só as escolas em atividade com matrícula (`TP_SITUACAO_FUNCIONAMENTO = 1` e `QT_MAT_BAS` preenchido, o universo da tabela de matrículas), confere se `NU_ANO_CENSO` é o ano informado antes de apagar algo e substitui só aquele ano.
+3. `python scripts/atualizar_indicadores.py`. O ano entra em `public.indicadores_censo_anual` e na série "Anos do Censo Escolar" da aba Evolução, sem mudanças na interface.
+4. Para parear o novo Censo com uma carga do SETE, defina `ANO_CARGA_CENSO` no `.env` antes de registrar a carga (uma carga já registrada mantém o pareamento).
+
+Na interface, o seletor **Censo Escolar** das barras de território lista os anos de `public.indicadores_censo_anual` e usa por padrão o mais recente (a escolha não é gravada). Quando o ano escolhido difere do Censo pareado à carga, a interface troca MEDATE, PATM, PATE e PCSC (SETE ÷ Censo do ano) em todos os níveis, o ATE municipal, a tabela municipal e os contadores do Censo da memória de cálculo; o ATE de UF, região e Brasil do painel é do SETE e não muda. O **Comparativo** tem a base "Anos do Censo Escolar" para comparar dois anos.
+
+Na série anual, ATE, MEDATE, PATM e PATE seguem as regras do complemento municipal em todos os níveis. O ATE de UF, região e Brasil no painel das cargas usa as escolas atendidas pelo SETE (`esc_at_sete`) e por isso difere do ATE da série anual.
 
 ---
 
@@ -313,6 +347,16 @@ python scripts/validar_paridade.py
 | `0017_perfil_foto` | Foto do usuário e edição do próprio perfil |
 | `0018_catalogo_caminho_escola` | Schemas privados `gestao` (fontes, versões de dados com SHA-256, itens de contratação do Caminho da Escola, snapshots dos painéis FNDE, pendências de qualidade, reconciliações) e `catalogo` (indicadores, versões imutáveis, publicações, auditoria somente de inclusão); motor de cálculo por allowlist; RPCs públicas que só devolvem o que está publicado; RPCs `pnite_admin_*` de catálogo, cargas, qualidade e auditoria; proteção do último administrador |
 | `0019_catalogo_cadastro_inicial` | Cadastro inicial: 6 indicadores e 4 visuais do Caminho da Escola/SETE em rascunho e os 31 indicadores observados da PNITE em revisão (nada publicado); reconciliação 44.172 × 44.926 |
+| `0020_indicadores_paih_pafi_tva_mqt` | PAIH, PAFI (15 anos, provisório), TVA e MQT calculados; `analise.mv_rotas_estatisticas`; km médio ÷ rotas com km válido; tabela Dados SETE com PAIH, PAFI, TVA e MQT; cascata recriada com os novos contadores |
+| `0021_pari_regra_paih_e_catalogo` | PARI com a regra do PAIH (`al_transp_imp` ÷ `al_transp_sete`); tabela Dados SETE com `PARI` e `alunos_imped`; catálogo: PAIH, PAFI, TVA e MQT validados, fórmulas de PARI, PRPM e IPE padronizadas e notas dos indicadores em construção (versões seguem em revisão, com auditoria) |
+| `0022_cargas_do_sete` | Várias cargas do SETE: coluna `carga` (AAAAMM) nas tabelas do SETE, `ref.raw_referencia`, `ref.detalhes_scripts` e `pnite_meta.cargas_log` (existente = `202605`, Maio/2026); `ref.cargas` com rótulo e data; views de análise e da API chaveadas por carga; `public.cargas_sete`; `analise.mv_medianas_nivel` e `analise.referencia_calculada` para cargas sem planilha |
+| `0023_referencia_calculada_so_sem_planilha` | A referência calculada só vale onde a carga não tem linha em `ref.raw_referencia` (a carga de maio fica idêntica, inclusive o ATE regional "—") |
+| `0024_indices_sete_por_carga` | Índices das tabelas do SETE passam de `(ano_carga, …)` para `(carga, …)` |
+| `0025_exclui_catalogo_caminho_escola` | Exclui do catálogo os 9 itens de Gestão › Caminho da Escola (6 indicadores e 3 visuais, em rascunho e sem publicação), com a definição completa registrada na auditoria; os painéis do Caminho da Escola ficam sem visual a publicar até serem recriados |
+| `0026_exclui_visual_monitoramento_sete` | Exclui do catálogo o visual `SETE_PAINEL_SNAPSHOT` (em rascunho, sem publicação), com a definição registrada na auditoria; o catálogo fica com os 31 indicadores do transporte |
+| `0028_censo_serie_anual` | `censo.matricula` com vários anos do Censo; `analise.mv_censo_anual` e `public.indicadores_censo_anual` (ATE, MEDATE, PATM, PATE e contadores por ano, nível e chave, regras do complemento municipal); a cascata `pnite_meta.atualizar_indicadores()` passa a atualizá-las |
+| `0029_censo_anual_municipios` | `public.censo_anual_municipios` (Censo de todos os municípios por ano numa linha) para o seletor de ano do Censo da interface; entra na cascata |
+| `0027_foto_perfil_validacao_estrita` | A foto de perfil passa a ser validada por inteiro (data URI de imagem em base64, sem outros caracteres) no CHECK de `acesso.autorizacoes.foto` e em `public.pnite_atualizar_perfil`; antes só o prefixo era conferido, o que permitia injetar atributos no `<img>` da lista de usuários |
 
 ---
 
@@ -324,6 +368,9 @@ Problemas de cadastro identificados na carga 2026. O banco já os trata; vale re
 - **291 escolas** com código de 8 dígitos no campo de município (provavelmente o código INEP da escola).
 - **1 aluno** com o código de município `520140500`, a mesma linha duplicada e inválida de Aparecida de Goiânia que existe na `Lista de Municipios IBGE.csv` (o correto é 5201405).
 - **Capacidade acima de 100 lugares:** 191 veículos.
+- **Km da rota com unidade aparentemente errada:** em alguns municípios quase todas as rotas passam de 2.000 km e as restantes também são implausíveis (ex.: Goianinha/RN, 10 de 14 rotas acima de 2.000 km e média de 1.371 km nas outras 4; Agudos do Sul/PR, 11 de 16 e média de 1.012 km). Provável km mensal ou anual cadastrado como km da rota; a regra dos 2.000 km não basta nesses casos.
+- **Vínculo rota × veículo incompleto:** só 37.583 das 82.887 rotas (45%) têm veículo vinculado, o que impede o TETI no painel.
+- **Sem vínculo rota × monitor:** `sete.monitores` não tem identificador nem rota; PRPM e IPE ficam sem base.
 
 ---
 
@@ -333,8 +380,8 @@ Estrutura lida do catálogo do banco em 23/10/2026 (`pg_attribute`, `pg_constrai
 
 **Convenções**
 
-- **Chave lógica do SETE:** os ids (`id_aluno`, `id_rota`, `id_escola`, `id_veiculo`…) **não são globais**: só identificam um registro junto com `codigo_cidade` (e `ano_carga`). Sempre junte por `(ano_carga, codigo_cidade, id_x)`.
-- **As tabelas de `sete` e `censo` não têm chave primária** (são cópias fiéis dos CSVs); têm índices pelas chaves lógicas e por `(ano_carga, uf)`.
+- **Chave lógica do SETE:** os ids (`id_aluno`, `id_rota`, `id_escola`, `id_veiculo`…) **não são globais**: só identificam um registro junto com `codigo_cidade` e a `carga`. Sempre junte por `(carga, codigo_cidade, id_x)`: desde a 0022 pode haver mais de uma carga no mesmo `ano_carga`.
+- **As tabelas de `sete` e `censo` não têm chave primária** (são cópias fiéis dos CSVs); têm índices pelas chaves lógicas e por `(carga, uf)` (Censo: `(ano_carga, …)`). As tabelas do SETE têm `carga integer NOT NULL` com chave estrangeira para `ref.cargas`.
 - **UF:** maiúscula em `sete` e `censo` (`GO`); minúscula em `ref`, `analise` e `public` (`go`). Na `capacitacao`, maiúscula.
 - **S/N:** nas tabelas brutas os campos binários são `char(1)` com `S`/`N`; nas views `analise.v_*` viram `boolean` (`analise.sn`).
 - **Dados pessoais:** CPF (`sete.rota_dirigida_por_motorista`), placa e RENAVAM (`sete.veiculos`), coordenadas de alunos e contatos de escolas. Ficam só nos schemas privados; nada disso chega ao `public`.
@@ -751,9 +798,9 @@ Vínculo rota × motorista (`script_17_rota_dirigida_por_motorista`). Contém CP
 
 #### 10.2.1. `censo.matricula`
 
-Microdados do Censo Escolar (INEP), tabela de matrículas: **uma linha por escola**, 264 colunas. Pareada com o SETE por `ref.cargas` (Censo 2025 ↔ SETE 2026).
+Microdados do Censo Escolar (INEP): **uma linha por escola em atividade com matrícula e por ano**, 264 colunas. 2025 veio da tabela de matrículas; 2023 e 2024, da tabela de escolas (`microdados_ed_basica_AAAA.csv`), com as colunas casadas pelo nome. Pareada com o SETE por `ref.cargas` (Censo 2025 ↔ SETE 2026); a série anual está em `public.indicadores_censo_anual`.
 
-**Tipo:** tabela · **Linhas:** 178.766 · **Colunas:** 264
+**Tipo:** tabela · **Linhas:** 536.528 (2023 = 178.476, 2024 = 179.286, 2025 = 178.766) · **Colunas:** 264
 
 **Chaves e índices:** `índice (ano_carga, co_municipio)`; `índice (ano_carga, sg_uf)`
 
@@ -761,7 +808,7 @@ Colunas principais (identificação e as usadas pela PNITE):
 
 | Coluna | Tipo | Descrição |
 |---|---|---|
-| `ano_carga` | smallint | Ano do Censo carregado (2025). |
+| `ano_carga` | smallint | Ano do Censo da linha (2023, 2024, 2025). |
 | `nu_ano_censo` | integer | Ano do Censo (INEP). |
 | `no_regiao` | text | Região (nome). |
 | `co_regiao` | bigint | Região (código). |
@@ -1343,7 +1390,7 @@ Censo agregado por município. A UF vazia no Censo é preenchida pelo cadastro I
 
 Contadores **aditivos** por município (SETE + Censo pareado). Somar municípios reproduz UF, região e Brasil. Base de toda a cascata de indicadores.
 
-**Tipo:** view materializada · **Linhas:** 5.571 · **Colunas:** 39
+**Tipo:** view materializada · **Linhas:** 5.571 · **Colunas:** 47
 
 **Chaves e índices:** `índice único (ano_carga, codigo_cidade, uf)`
 
@@ -1388,6 +1435,14 @@ Contadores **aditivos** por município (SETE + Censo pareado). Somar municípios
 | `al_transp_sete` | bigint | Alunos transportados: ids distintos em `sete.rota_atende_aluno`. |
 | `esc_at_sete` | bigint | Escolas atendidas: ids distintos em `sete.rota_passa_por_escolas`. |
 | `demanda_censo` | bigint | Demanda declarada de transporte público no Censo pareado (`qt_transp_publico`). |
+| `rotas_com_km` | bigint | Rotas com km válido (0 < km ≤ 2.000): denominador do km médio. |
+| `t2_tempo_n` | bigint | Rotas aquaviárias (`tipo = 2`) com tempo válido (1 a 360 min) — TVA. |
+| `t2_tempo_soma` | numeric | Soma do tempo dessas rotas, em minutos — TVA. |
+| `veic_ano_valido` | bigint | Veículos com ano de fabricação de 1930 até o ano de carga — PAFI. |
+| `veic_vida_util` | bigint | Desses, veículos com até `analise.vida_util_frota_anos()` anos (15) — PAFI. |
+| `al_hidro` | bigint | Alunos transportados (ids distintos) em rotas aquaviárias — PAIH. |
+| `al_hidro_imp` | bigint | Desses, alunos com impedância marcada na rota ou no próprio cadastro — PAIH. |
+| `al_transp_imp` | bigint | Alunos transportados (ids distintos) com impedância marcada na rota ou no próprio cadastro — PARI. |
 
 #### 10.6.9. `analise.mv_tempo_rotas`
 
@@ -1404,6 +1459,21 @@ Mediana e média do tempo das rotas válidas (1 a 360 min) por escopo. Não é a
 | `chave` | text | Código IBGE (município), sigla minúscula (UF), chave da região ou `nacional`. |
 | `tempo_mediano` | numeric | Mediana do tempo das rotas com 1 a 360 min. |
 | `tempo_medio` | numeric | Média do tempo das rotas com 1 a 360 min. |
+
+#### 10.6.9-A. `analise.mv_rotas_estatisticas`
+
+Estatísticas não aditivas das rotas por escopo para o MQT (migração `0020`). Entra no `raw` dos quatro níveis.
+
+**Tipo:** view materializada · **Linhas:** 2.918 · **Colunas:** 4
+
+**Chaves e índices:** `índice único (ano_carga, nivel, chave)`
+
+| Coluna | Tipo | Descrição |
+|---|---|---|
+| `ano_carga` | smallint | Ano da carga do SETE. |
+| `nivel` | text | `municipio`, `estado`, `regiao` ou `nacional`. |
+| `chave` | text | Código IBGE (município), sigla minúscula (UF), chave da região ou `nacional`. |
+| `estat` | jsonb | `km_mediana`, `km_p5`, `km_p95` (1 casa), `km_min`, `km_max` (km válido: 0 < km ≤ 2.000); `tempo_p5`, `tempo_p95`, `tempo_min`, `tempo_max` (1 a 360 min). Chaves sem dado são omitidas. |
 
 #### 10.6.10. `analise.mv_complemento_municipio`
 
@@ -1423,9 +1493,9 @@ Indicadores municipais do Censo (ATE, MEDATE, PATM, PATE) e da frota (PVPCE, IMF
 
 #### 10.6.11. `analise.mv_sete_municipio`
 
-Tabela "Dados SETE" por município (só municípios com algum registro no SETE). km_total, cap_media, IUC, MON_CVE e MOT_CVE vêm de `public.indicadores_municipio`.
+Tabela "Dados SETE" por município (só municípios com algum registro no SETE). km_total, cap_media, IUC, MON_CVE, MOT_CVE, PAIH, PAFI, TVA, MQT e PARI vêm de `public.indicadores_municipio`.
 
-**Tipo:** view materializada · **Linhas:** 3.990 · **Colunas:** 41
+**Tipo:** view materializada · **Linhas:** 3.990 · **Colunas:** 47
 
 **Chaves e índices:** `índice único (ano_carga, codigo_cidade)`
 
@@ -1472,6 +1542,12 @@ Tabela "Dados SETE" por município (só municípios com algum registro no SETE).
 | `iuc` | numeric | IUC do painel. |
 | `tedc` | float8 | TEDC: `al_transp_sete ÷ al_cad` (%). |
 | `teti` | float8 | TETI: alunos em rotas com ônibus, micro-ônibus ou van ÷ `al_transp_sete` (%). |
+| `paih` | numeric | PAIH do painel. |
+| `pafi` | numeric | PAFI do painel. |
+| `tva` | numeric | TVA do painel (min). |
+| `mqt` | numeric | MQT do painel (km médio por rota). |
+| `pari` | numeric | PARI do painel. |
+| `alunos_imped` | bigint | Alunos transportados com impedância (numerador do PARI, `al_transp_imp`). |
 
 ---
 
@@ -1481,7 +1557,7 @@ Tabela "Dados SETE" por município (só municípios com algum registro no SETE).
 
 Indicadores por município: contadores de `analise.mv_base_municipio` + `raw` + `indicadores`. Filtrar por `codigo_cidade` ou `uf`.
 
-**Tipo:** view materializada · **Linhas:** 5.571 · **Colunas:** 47
+**Tipo:** view materializada · **Linhas:** 5.571 · **Colunas:** 55
 
 **Chaves e índices:** `índice único (ano_carga, codigo_cidade, uf)`; `índice (ano_carga, uf)`
 
@@ -1526,6 +1602,14 @@ Indicadores por município: contadores de `analise.mv_base_municipio` + `raw` + 
 | `al_transp_sete` | bigint | Alunos transportados: ids distintos em `sete.rota_atende_aluno`. |
 | `esc_at_sete` | bigint | Escolas atendidas: ids distintos em `sete.rota_passa_por_escolas`. |
 | `demanda_censo` | bigint | Demanda declarada de transporte público no Censo pareado (`qt_transp_publico`). |
+| `rotas_com_km` | bigint | Rotas com km válido (0 < km ≤ 2.000): denominador do km médio. |
+| `t2_tempo_n` | bigint | Rotas aquaviárias (`tipo = 2`) com tempo válido (1 a 360 min) — TVA. |
+| `t2_tempo_soma` | numeric | Soma do tempo dessas rotas, em minutos — TVA. |
+| `veic_ano_valido` | bigint | Veículos com ano de fabricação de 1930 até o ano de carga — PAFI. |
+| `veic_vida_util` | bigint | Desses, veículos com até `analise.vida_util_frota_anos()` anos (15) — PAFI. |
+| `al_hidro` | bigint | Alunos transportados (ids distintos) em rotas aquaviárias — PAIH. |
+| `al_hidro_imp` | bigint | Desses, alunos com impedância marcada na rota ou no próprio cadastro — PAIH. |
+| `al_transp_imp` | bigint | Alunos transportados (ids distintos) com impedância marcada na rota ou no próprio cadastro — PARI. |
 | `nome` | text | Nome do município (ou da UF, no nível estadual). |
 | `regiao` | text | Chave da região: `norte`, `nordeste`, `sudeste`, `sul`, `centro-oeste`. |
 | `label` | text | Nome exibido do escopo (município com a UF entre parênteses). |
@@ -1539,7 +1623,7 @@ Indicadores por município: contadores de `analise.mv_base_municipio` + `raw` + 
 
 Indicadores por UF: soma dos municípios, sobreposta a `ref.raw_referencia`; inclui `detalhes` (`ref.detalhes_scripts`).
 
-**Tipo:** view materializada · **Linhas:** 27 · **Colunas:** 47
+**Tipo:** view materializada · **Linhas:** 27 · **Colunas:** 55
 
 **Chaves e índices:** `índice único (ano_carga, uf)`
 
@@ -1583,6 +1667,14 @@ Indicadores por UF: soma dos municípios, sobreposta a `ref.raw_referencia`; inc
 | `al_transp_sete` | numeric | Alunos transportados: ids distintos em `sete.rota_atende_aluno`. |
 | `esc_at_sete` | numeric | Escolas atendidas: ids distintos em `sete.rota_passa_por_escolas`. |
 | `demanda_censo` | numeric | Demanda declarada de transporte público no Censo pareado (`qt_transp_publico`). |
+| `rotas_com_km` | numeric | Rotas com km válido (0 < km ≤ 2.000): denominador do km médio. |
+| `t2_tempo_n` | numeric | Rotas aquaviárias (`tipo = 2`) com tempo válido (1 a 360 min) — TVA. |
+| `t2_tempo_soma` | numeric | Soma do tempo dessas rotas, em minutos — TVA. |
+| `veic_ano_valido` | numeric | Veículos com ano de fabricação de 1930 até o ano de carga — PAFI. |
+| `veic_vida_util` | numeric | Desses, veículos com até 15 anos — PAFI. |
+| `al_hidro` | numeric | Alunos transportados em rotas aquaviárias — PAIH. |
+| `al_hidro_imp` | numeric | Desses, alunos com impedância marcada na rota ou no próprio cadastro — PAIH. |
+| `al_transp_imp` | numeric | Alunos transportados com impedância marcada na rota ou no próprio cadastro — PARI. |
 | `nome` | text | Nome do município (ou da UF, no nível estadual). |
 | `regiao` | text | Chave da região: `norte`, `nordeste`, `sudeste`, `sul`, `centro-oeste`. |
 | `label` | text | Nome exibido do escopo (município com a UF entre parênteses). |
@@ -1597,7 +1689,7 @@ Indicadores por UF: soma dos municípios, sobreposta a `ref.raw_referencia`; inc
 
 Indicadores por região: soma das UFs.
 
-**Tipo:** view materializada · **Linhas:** 5 · **Colunas:** 44
+**Tipo:** view materializada · **Linhas:** 5 · **Colunas:** 52
 
 **Chaves e índices:** `índice único (ano_carga, regiao)`
 
@@ -1641,6 +1733,14 @@ Indicadores por região: soma das UFs.
 | `al_transp_sete` | numeric | Alunos transportados: ids distintos em `sete.rota_atende_aluno`. |
 | `esc_at_sete` | numeric | Escolas atendidas: ids distintos em `sete.rota_passa_por_escolas`. |
 | `demanda_censo` | numeric | Demanda declarada de transporte público no Censo pareado (`qt_transp_publico`). |
+| `rotas_com_km` | numeric | Rotas com km válido (0 < km ≤ 2.000): denominador do km médio. |
+| `t2_tempo_n` | numeric | Rotas aquaviárias (`tipo = 2`) com tempo válido (1 a 360 min) — TVA. |
+| `t2_tempo_soma` | numeric | Soma do tempo dessas rotas, em minutos — TVA. |
+| `veic_ano_valido` | numeric | Veículos com ano de fabricação de 1930 até o ano de carga — PAFI. |
+| `veic_vida_util` | numeric | Desses, veículos com até 15 anos — PAFI. |
+| `al_hidro` | numeric | Alunos transportados em rotas aquaviárias — PAIH. |
+| `al_hidro_imp` | numeric | Desses, alunos com impedância marcada na rota ou no próprio cadastro — PAIH. |
+| `al_transp_imp` | numeric | Alunos transportados com impedância marcada na rota ou no próprio cadastro — PARI. |
 | `label` | text | Nome exibido do escopo (município com a UF entre parênteses). |
 | `tempo_mediano` | numeric | Mediana do tempo das rotas válidas, em minutos (`analise.mv_tempo_rotas`). |
 | `tempo_medio` | numeric | Média do tempo das rotas válidas, em minutos. |
@@ -1652,7 +1752,7 @@ Indicadores por região: soma das UFs.
 
 Indicadores do Brasil: soma das regiões; inclui `detalhes`.
 
-**Tipo:** view materializada · **Linhas:** 1 · **Colunas:** 44
+**Tipo:** view materializada · **Linhas:** 1 · **Colunas:** 52
 
 **Chaves e índices:** `índice único (ano_carga)`
 
@@ -1695,6 +1795,14 @@ Indicadores do Brasil: soma das regiões; inclui `detalhes`.
 | `al_transp_sete` | numeric | Alunos transportados: ids distintos em `sete.rota_atende_aluno`. |
 | `esc_at_sete` | numeric | Escolas atendidas: ids distintos em `sete.rota_passa_por_escolas`. |
 | `demanda_censo` | numeric | Demanda declarada de transporte público no Censo pareado (`qt_transp_publico`). |
+| `rotas_com_km` | numeric | Rotas com km válido (0 < km ≤ 2.000): denominador do km médio. |
+| `t2_tempo_n` | numeric | Rotas aquaviárias (`tipo = 2`) com tempo válido (1 a 360 min) — TVA. |
+| `t2_tempo_soma` | numeric | Soma do tempo dessas rotas, em minutos — TVA. |
+| `veic_ano_valido` | numeric | Veículos com ano de fabricação de 1930 até o ano de carga — PAFI. |
+| `veic_vida_util` | numeric | Desses, veículos com até 15 anos — PAFI. |
+| `al_hidro` | numeric | Alunos transportados em rotas aquaviárias — PAIH. |
+| `al_hidro_imp` | numeric | Desses, alunos com impedância marcada na rota ou no próprio cadastro — PAIH. |
+| `al_transp_imp` | numeric | Alunos transportados com impedância marcada na rota ou no próprio cadastro — PARI. |
 | `label` | text | Nome exibido do escopo (município com a UF entre parênteses). |
 | `tempo_mediano` | numeric | Mediana do tempo das rotas válidas, em minutos (`analise.mv_tempo_rotas`). |
 | `tempo_medio` | numeric | Média do tempo das rotas válidas, em minutos. |
@@ -1787,11 +1895,12 @@ Todas as tabelas de `capacitacao` num único JSON (`{tabela: {colunas, linhas}}`
 ### 10.8. Campos JSON da API
 
 **`raw`** (`indicadores_*`): contadores do escopo, no formato `RAW_DATA` da interface.
-- Contadores de `analise.mv_base_municipio` (somados no nível): `al_*`, `tot_rotas`, `georref`, `dif`, `t1`–`t3`, `rot_*`, `tot_veic`, `vp`, `vt`, `n_veic_validos`, `cap_sum`, `ce_veic_sete`, `tot_mot_info`, `mot_*`, `tot_mon`, `mon_*`, `al_transp_sete`, `esc_at_sete`, `demanda_censo`.
-- Acrescentados por `analise.montar_raw`: `km_total` e `km_geo` (1 casa), `km_medio` (`km_total ÷ tot_rotas`), `cap_media` (`cap_sum ÷ n_veic_validos`; 0,0 sem veículos válidos), `al_transp` (= `al_transp_sete`), `tempo_mediano`, `tempo_medio`.
+- Contadores de `analise.mv_base_municipio` (somados no nível): `al_*`, `tot_rotas`, `georref`, `dif`, `t1`–`t3`, `rot_*`, `tot_veic`, `vp`, `vt`, `n_veic_validos`, `cap_sum`, `ce_veic_sete`, `tot_mot_info`, `mot_*`, `tot_mon`, `mon_*`, `al_transp_sete`, `esc_at_sete`, `demanda_censo`, `rotas_com_km`, `t2_tempo_n`, `t2_tempo_soma`, `veic_ano_valido`, `veic_vida_util`, `al_hidro`, `al_hidro_imp`, `al_transp_imp`.
+- Acrescentados por `analise.montar_raw`: `km_total` e `km_geo` (1 casa), `km_medio` (`km_total ÷ rotas_com_km`, desde a 0020), `cap_media` (`cap_sum ÷ n_veic_validos`; 0,0 sem veículos válidos), `al_transp` (= `al_transp_sete`), `tempo_mediano`, `tempo_medio`.
+- Vindos de `analise.mv_rotas_estatisticas` (MQT): `km_mediana`, `km_p5`, `km_p95`, `km_min`, `km_max`, `tempo_p5`, `tempo_p95`, `tempo_min`, `tempo_max`.
 - Só em UF, região e Brasil, vindos de `ref.raw_referencia` (sem cálculo no banco): `ce_veic`, `esc_at`, `cs_transp`, `cs_tmun`, `cs_test`, `cs_escolas_atendidas`, `medate_val`, `medate_n`, `imfp`, `imft`, `mifce`.
 
-**`indicadores`** (`indicadores_*`): `label` e as siglas `ATE`, `DMC`, `ICA`, `IMFP`, `IMFT`, `IPE`, `IPTE`, `IUC`, `MEDATE`, `MIFCE`, `MON_CVE`, `MOT_CVE`, `PAD`, `PAFI`, `PAIH`, `PARI`, `PATE`, `PATM`, `PCSC`, `PECS`, `PMNVE`, `PMVE`, `PRDAM`, `PRGM`, `PRHM`, `PRIO`, `PRMM`, `PRPM`, `PRPNP`, `PRRM`, `PVCED`, `PVP`, `PVPCE`, `PVT`, `TEDC`, `TETI`, `TVA`. Indicador sem base de cálculo vem `null` (a interface mostra "—"). `PRIO` = `PRDAM`, `MOT_CVE` = `PMVE` e `MON_CVE` = `PMNVE` (aliases).
+**`indicadores`** (`indicadores_*`): `label` e as siglas `ATE`, `DMC`, `ICA`, `IMFP`, `IMFT`, `IPE`, `IPTE`, `IUC`, `MEDATE`, `MIFCE`, `MON_CVE`, `MOT_CVE`, `PAD`, `PAFI`, `PAIH`, `PARI`, `PATE`, `PATM`, `PCSC`, `PECS`, `PMNVE`, `PMVE`, `PRDAM`, `PRGM`, `PRHM`, `PRIO`, `PRMM`, `PRPM`, `PRPNP`, `PRRM`, `PVCED`, `PVP`, `PVPCE`, `PVT`, `TEDC`, `TETI`, `TVA`, `MQT`. PAIH, PAFI, TVA e MQT são calculados desde a 0020 (MQT = `km_medio`); PARI segue a regra do PAIH desde a 0021. Indicador sem base de cálculo vem `null` (a interface mostra "—"). `PRIO` = `PRDAM`, `MOT_CVE` = `PMVE` e `MON_CVE` = `PMNVE` (aliases).
 
 **`detalhes`** (`indicadores_estado`, `indicadores_nacional`): `{"script_01_alunos": {...}, …, "script_17_rota_dirigida_por_motorista": {...}}`, um objeto por script do SETE com os totais das planilhas consolidadas (ex.: `script_03_rotas` → `total_rotas`, `rodoviaria`, `aquaviaria`, `mista`, `rota_ativa`, `turno_matutino`…).
 
@@ -1801,8 +1910,8 @@ Todas as tabelas de `capacitacao` num único JSON (`{tabela: {colunas, linhas}}`
  "frota": {"PVPCE": 0, "IMFP": null, "IMFT": 9.1, "MIFCE": null, "ce_veic": 0, "tot_veic": 49, "vp": 0, "vt": 49}}
 ```
 
-**`dados`** (`sete_municipios`): `{"cols": [...45 nomes...], "municipios": [[...], ...], "ufs": {"GO": {...}, ...}}`.
-- `cols`: `cod`, `mun`, `uf`, `alunos`, `al_transp`, `escolas`, `rotas`, `km_total`, `rotas_com_km`, `rotas_t1`–`rotas_t3`, `veiculos`, `veic_origem1`, `veic_origem2`, `cap_media`, `monitores`, `motoristas`, `fornecedores`, `ordens_servico`, `normas`, `vinc_escola_aluno`, `vinc_rota_escola`, `vinc_rota_veiculo`, `vinc_rota_motorista`, `PRGM`, `PRDAM`, `PRRM`, `PRHM`, `PRMM`, `PVP`, `PVT`, `MON_CVE`, `MOT_CVE`, `ATE`, `MEDATE`, `IUC`, `TEDC`, `TETI`, `PATE`, `PATM`, `PVPCE`, `IMFP`, `IMFT`, `MIFCE`.
+**`dados`** (`sete_municipios`): `{"cols": [...51 nomes...], "municipios": [[...], ...], "ufs": {"GO": {...}, ...}}`.
+- `cols`: `cod`, `mun`, `uf`, `alunos`, `al_transp`, `escolas`, `rotas`, `km_total`, `rotas_com_km`, `rotas_t1`–`rotas_t3`, `veiculos`, `veic_origem1`, `veic_origem2`, `cap_media`, `monitores`, `motoristas`, `fornecedores`, `ordens_servico`, `normas`, `vinc_escola_aluno`, `vinc_rota_escola`, `vinc_rota_veiculo`, `vinc_rota_motorista`, `PRGM`, `PRDAM`, `PRRM`, `PRHM`, `PRMM`, `PVP`, `PVT`, `MON_CVE`, `MOT_CVE`, `ATE`, `MEDATE`, `IUC`, `TEDC`, `TETI`, `PATE`, `PATM`, `PVPCE`, `IMFP`, `IMFT`, `MIFCE`, `PAIH`, `PAFI`, `TVA`, `MQT`, `PARI`, `alunos_imped`.
 - `municipios`: uma lista por município, na ordem de `cols` (só municípios com registro no SETE).
 - `ufs`: resumo por UF (sigla maiúscula) com `nome`, `mun`, `alunos`, `at`, `escolas`, `rotas`, `km`, `km_n`, `rt1`–`rt3`, `veiculos`, `vp`, `vt`, `cap`, `monitores`, `motoristas`, `fornecedores`, `ordens`, `normas`, `v_eta`, `v_rpe`, `v_rpv`, `v_rdm`.
 

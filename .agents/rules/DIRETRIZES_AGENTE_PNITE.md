@@ -73,6 +73,7 @@ Esse arquivo contém a estrutura HTML, CSS e JavaScript da aplicação. O nome n
 
 ### 3.1. REGRA MANDATÓRIA DE ARQUIVAMENTO NA PASTA `old/`
 - Na raiz do repositório existe **apenas** `PNITE.html`, sempre com a versão mais recente.
+- Exceção: `redefinir-senha.html` (desde a v.3.5.3) é a página aberta pelos links de recuperação de senha e de convite do Supabase Auth. Não tem versão própria nem cópia em `old/`; suas alterações seguem a versão de `PNITE.html` e vão no mesmo commit. É publicada pela lista de `scripts/build_vercel.mjs` e usa a mesma chave de sessão (`pnite_sessao`) e o mesmo tema (`pnite_theme`) da PNITE.
 - Sempre que uma nova versão for criada ou for solicitada qualquer alteração na aplicação, **antes de editar**, a versão vigente deve ser copiada para `old/` com o número da versão que ela contém no nome, no formato:
   `old/PNITE [V.X.Y.Z].html` (ex.: `old/PNITE [V.2.9.8].html`)
 - O número usado no nome do arquivo arquivado é o valor atual de `PNITE_VERSION` (a versão que está sendo substituída), com `V` maiúsculo e sem o prefixo `v.` minúsculo.
@@ -84,6 +85,7 @@ Esse arquivo contém a estrutura HTML, CSS e JavaScript da aplicação. O nome n
   4. Incluir no mesmo commit o novo arquivo em `old/` e o `PNITE.html` alterado.
 - A pasta `old/` mantém o histórico integral de todas as versões anteriores (`v.1.0.0`, `v.1.1.0`, ..., até a versão imediatamente anterior à atual).
 - Nunca sobrescrever um arquivo já existente em `old/`, nunca criar cópias versionadas na raiz (ex.: `PNITE [V.2.9.9].html`) e nunca renomear `PNITE.html`.
+- Exceção histórica (v.3.7.1): as linhas da main e da branch `jose-indicadores-capacitacao` geraram as mesmas versões (v.3.2.7 a v.3.6.0) com conteúdos diferentes. Na integração, a versão da main manteve o nome original e a da capacitação foi arquivada com o sufixo `-jose` (ex.: `old/PNITE [V.3.2.7-jose].html`); as versões v.3.6.1 a v.3.7.0 só existem na linha da capacitação e mantêm o nome padrão.
 - Scripts e ferramentas que precisem do HTML principal devem referenciá-lo por `PNITE.html` (e, como reserva, por `old/PNITE [V.*].html`, escapando os colchetes em padrões `glob`: `old/PNITE [[]V.*[]].html`).
 
 **Antes de realizar qualquer alteração:**
@@ -497,6 +499,7 @@ Regras consolidadas a partir da revisão geral da v.2.9.6. Cada item corresponde
 ### 44.2. Codificação e formato de arquivo
 - Salvar sempre em UTF-8 e preservar as quebras de linha existentes do arquivo (o HTML principal usa CRLF).
 - Após edições por script, procurar caracteres corrompidos (ex.: `s?o`, `Intelig?ncia`, `(A ? B) ? 100`) e restaurar os acentos e símbolos (`÷`, `×`, `—`).
+- Após edições por script, conferir também as quebras de linha: nenhum `\n` sem `\r` antes e nenhum `\r` isolado. Um único CR solto (gerado, por exemplo, ao converter `\n` em `\r\n` num texto que já trazia `\r\n`) faz o Git tratar o arquivo inteiro como alterado.
 - O console do Windows pode exibir `�` para caracteres válidos: confirmar no próprio arquivo (bytes/UTF-8) antes de "corrigir".
 
 ### 44.3. JavaScript
@@ -565,6 +568,7 @@ Regras consolidadas a partir da revisão geral da v.2.9.6. Cada item corresponde
    - navegação entre módulos e botão Voltar;
    - `document.documentElement.scrollWidth <= clientWidth` em 375px, 768px e 1280px, nos dois temas;
    - capturas de tela claro/escuro em desktop e celular para inspeção visual.
+   - gráficos em `<canvas>` (Chart.js) devem ser fotografados com o elemento na área visível (`captureBeyondViewport: false`, após `scrollIntoView`): na captura além da área visível o Chrome headless pode devolver um quadro antigo do canvas; na dúvida, conferir os pixels com `getImageData`.
 4. **Linha de base:** quando houver dúvida se um problema é novo ou pré-existente, executar o mesmo teste na versão anterior em `old/`.
 5. Scripts de teste e arquivos temporários ficam fora do repositório (pasta temporária), salvo pedido explícito.
 
@@ -574,7 +578,9 @@ Regras consolidadas a partir da revisão geral da v.2.9.6. Cada item corresponde
 A pasta `upload/` recebe as planilhas de capacitação e de outras fontes que devem ser enviadas ao Supabase.
 
 - **Fora do Git:** o `.gitignore` ignora todo o conteúdo de `upload/`, exceto `upload/README.md`. As planilhas podem conter dados pessoais e nunca devem ser commitadas (§6), nem copiadas para outras pastas versionadas.
-- **Envio genérico:** `python scripts/importar_planilha.py` lê todos os arquivos de `upload/` (inclusive subpastas; CSV, TSV, TXT, XLSX, XLSM, XLS, ODS) e cria uma tabela por arquivo no schema privado `importacao` (sem acesso pela API pública). Usar `--simular` antes de enviar e `--modo substituir` para reenviar.
+- **Envio genérico:** `python scripts/importar_planilha.py` lê todos os arquivos de `upload/` (inclusive subpastas; CSV, TSV, TXT, XLSX, XLSM, XLS, ODS), exceto `upload/sete/` e `upload/censo/`, e cria uma tabela por arquivo no schema privado `importacao` (sem acesso pela API pública). Usar `--simular` antes de enviar e `--modo substituir` para reenviar.
+- **Extrações do SETE (`upload/sete/AAAA-MM/`):** os 14 CSVs de uma nova extração do SETE (`script_01` a `script_17`) ficam numa subpasta por carga (ex.: `upload/sete/2026-11/`) e são enviados por `python scripts/criar_banco_dados_brutos.py --carga AAAA-MM --pasta upload/sete/AAAA-MM`, seguido de `python scripts/atualizar_indicadores.py`. Cada carga convive com as anteriores (a de maio/2026 é `202605`); ver "Nova carga do SETE" no `DATABASE.md`.
+- **Microdados do Censo Escolar (`upload/censo/AAAA/`):** um CSV do INEP por ano (ex.: `upload/censo/2024/microdados_ed_basica_2024.csv`; tabela de escolas ou de matrículas), fora do `importar_planilha.py`. Envio: `python scripts/criar_banco_dados_brutos.py --tabelas censo --censo-ano AAAA` (substitui só aquele ano em `censo.matricula`), seguido de `python scripts/atualizar_indicadores.py`. As colunas são casadas pelo nome com as do banco (ausentes ficam NULL, extras são ignoradas), entram só as escolas em atividade com matrícula e o ano do arquivo (`NU_ANO_CENSO`) tem de ser o informado. Cada ano vira um ponto da série "Anos do Censo Escolar" da aba Evolução dos Indicadores (`public.indicadores_censo_anual`); o Censo pareado com as cargas do SETE continua definido em `ref.cargas`. Carregados: 2023, 2024 e 2025.
 - **Schemas protegidos:** o script recusa `public`, `sete`, `censo`, `analise` e `pnite_meta`. Dados de `upload/` só chegam à interface por views agregadas criadas em migração, nunca expondo dados pessoais.
 - **Regras por planilha:** a estrutura esperada de cada planilha e o tratamento específico (tabela de destino, colunas, tipos, anonimização) serão definidos pelo usuário, planilha a planilha. Ao receber essas definições, registrá-las nesta seção (subseções 45.x) e implementá-las no script de envio, sem inferir estruturas não informadas.
 
